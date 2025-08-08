@@ -120,53 +120,87 @@ class ResPartner(models.Model):
 
         records = self.env['account.move.line'].sudo().search(domain, order='date asc, name, move_id desc, date_maturity asc, id')
 
+        payments_processed = []
         # construimos una nueva lista con los valores que queremos y de
         # manera mas facil
         for record in records:
-            detail_lines = []
-            if show_invoice_detail:
-                for inv_line in record.move_id.invoice_line_ids:
-                    inv_line_name = inv_line.name or "Sin descripción"
-                    inv_line_product_uom_id_name = inv_line.product_uom_id.name or "Sin unidad de medida"
-                    detail_lines.append(
-                        ("* %s x %s %s" % (
-                            inv_line_name.replace(
-                                '\n', ' ').replace('\r', ''),
-                            inv_line.quantity,
-                            inv_line_product_uom_id_name)))
-            name = record.move_id.name
-            # similar to _format_aml_name
-            if record.ref and record.ref != '/':
-                name += ' - ' + record.ref
-
-            date_maturity = record.date_maturity
-            date = record.date
-            currency = record.currency_id
-            balance += record[balance_field]
-            amount = record.balance
-            amount_residual = record.amount_residual
-            amount_currency = record.amount_currency
-            amount_residual_currency = record.amount_residual_currency
-            show_currency = record.currency_id != record.company_id.currency_id
             if record.payment_id:
+                if record.payment_id.id in payments_processed:
+                    continue
+                payment = record.payment_id
+                payments_processed.append(payment.id)
+                payment_lines = records.filtered(lambda r: r.payment_id == payment)
+                balance_sum = sum(line.balance for line in payment_lines)
+                amount_residual_sum = sum(line.amount_residual for line in payment_lines)
+                amount_currency_sum = sum(line.amount_currency for line in payment_lines)
+                amount_residual_currency_sum = sum(line.amount_residual_currency for line in payment_lines)
+                balance_field_sum = sum(line[balance_field] for line in payment_lines)
+                balance += balance_field_sum
+                name = payment.name
+                if record.ref and record.ref != '/':
+                    name += ' - ' + record.ref
                 name += ' - ' + record.journal_id.name
-
-            # TODO tal vez la suma podriamos probar hacerla en el xls como hacemos en libro iva v11/v12
-            res.append(
-                get_line_vals(
-                    date=date,
-                    name=name,
-                    detail_lines=detail_lines,
-                    date_maturity=date_maturity,
-                    amount=amount,
-                    amount_residual=amount_residual,
-                    balance=balance,
-                    amount_currency=amount_currency if show_currency else False,
-                    amount_residual_currency=amount_residual_currency if show_currency else False,
-                    currency_name=currency.name if show_currency else False,
-                    # move_line=record.move_line_id,
+                date = payment.date
+                date_maturity = record.date_maturity
+                currency = record.currency_id
+                show_currency = currency != record.company_id.currency_id
+                res.append(
+                    get_line_vals(
+                        date=date,
+                        name=name,
+                        detail_lines=[],
+                        date_maturity=date_maturity,
+                        amount=balance_sum,
+                        amount_residual=amount_residual_sum,
+                        balance=balance,
+                        amount_currency=amount_currency_sum if show_currency else False,
+                        amount_residual_currency=amount_residual_currency_sum if show_currency else False,
+                        currency_name=currency.name if show_currency else False,
+                    )
                 )
-            )
+            else:
+                detail_lines = []
+                if show_invoice_detail:
+                    for inv_line in record.move_id.invoice_line_ids:
+                        inv_line_name = inv_line.name or "Sin descripción"
+                        inv_line_product_uom_id_name = inv_line.product_uom_id.name or "Sin unidad de medida"
+                        detail_lines.append(
+                            ("* %s x %s %s" % (
+                                inv_line_name.replace(
+                                    '\n', ' ').replace('\r', ''),
+                                inv_line.quantity,
+                                inv_line_product_uom_id_name)))
+                name = record.move_id.name
+                # similar to _format_aml_name
+                if record.ref and record.ref != '/':
+                    name += ' - ' + record.ref
+
+                date_maturity = record.date_maturity
+                date = record.date
+                currency = record.currency_id
+                balance += record[balance_field]
+                amount = record.balance
+                amount_residual = record.amount_residual
+                amount_currency = record.amount_currency
+                amount_residual_currency = record.amount_residual_currency
+                show_currency = record.currency_id != record.company_id.currency_id
+
+                # TODO tal vez la suma podriamos probar hacerla en el xls como hacemos en libro iva v11/v12
+                res.append(
+                    get_line_vals(
+                        date=date,
+                        name=name,
+                        detail_lines=detail_lines,
+                        date_maturity=date_maturity,
+                        amount=amount,
+                        amount_residual=amount_residual,
+                        balance=balance,
+                        amount_currency=amount_currency if show_currency else False,
+                        amount_residual_currency=amount_residual_currency if show_currency else False,
+                        currency_name=currency.name if show_currency else False,
+                        # move_line=record.move_line_id,
+                    )
+                )
 
         record_currencys = records.filtered(lambda x: x.currency_id != x.company_id.currency_id)
         if len(record_currencys.mapped("currency_id")) == 1:
