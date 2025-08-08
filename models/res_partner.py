@@ -120,45 +120,74 @@ class ResPartner(models.Model):
 
         records = self.env['account.move.line'].sudo().search(domain, order='date asc, name, move_id desc, date_maturity asc, id')
 
-        payments_processed = []
-        # construimos una nueva lista con los valores que queremos y de
-        # manera mas facil
+        # Group records
+        payments_map = {}
+        other_lines = []
         for record in records:
             if record.payment_id:
-                if record.payment_id.id in payments_processed:
-                    continue
-                payment = record.payment_id
-                payments_processed.append(payment.id)
-                payment_lines = records.filtered(lambda r: r.payment_id == payment)
-                balance_sum = sum(line.balance for line in payment_lines)
-                amount_residual_sum = sum(line.amount_residual for line in payment_lines)
-                amount_currency_sum = sum(line.amount_currency for line in payment_lines)
-                amount_residual_currency_sum = sum(line.amount_residual_currency for line in payment_lines)
-                balance_field_sum = sum(line[balance_field] for line in payment_lines)
-                balance += balance_field_sum
-                name = payment.name
-                if record.ref and record.ref != '/':
-                    name += ' - ' + record.ref
-                name += ' - ' + record.journal_id.name
-                date = payment.date
-                date_maturity = record.date_maturity
-                currency = record.currency_id
-                show_currency = currency != record.company_id.currency_id
-                res.append(
-                    get_line_vals(
-                        date=date,
-                        name=name,
-                        detail_lines=[],
-                        date_maturity=date_maturity,
-                        amount=balance_sum,
-                        amount_residual=amount_residual_sum,
-                        balance=balance,
-                        amount_currency=amount_currency_sum if show_currency else False,
-                        amount_residual_currency=amount_residual_currency_sum if show_currency else False,
-                        currency_name=currency.name if show_currency else False,
-                    )
-                )
+                pid = record.payment_id.id
+                if pid not in payments_map:
+                    payments_map[pid] = []
+                payments_map[pid].append(record)
             else:
+                other_lines.append(record)
+
+        # Create unified list of processable items
+        proc_items = []
+        for pid, lines in payments_map.items():
+            ref_line = lines[0]
+            payment = ref_line.payment_id
+
+            name = payment.name
+            if ref_line.ref and ref_line.ref != '/':
+                name += ' - ' + ref_line.ref
+            name += ' - ' + ref_line.journal_id.name
+
+            item = {
+                'is_payment': True,
+                'date': payment.date,
+                'name': name,
+                'date_maturity': ref_line.date_maturity,
+                'currency': ref_line.currency_id,
+                'company_id': ref_line.company_id,
+                'amount': sum(l.balance for l in lines),
+                'amount_residual': sum(l.amount_residual for l in lines),
+                'amount_currency': sum(l.amount_currency for l in lines),
+                'amount_residual_currency': sum(l.amount_residual_currency for l in lines),
+                'balance_field_value': sum(l[balance_field] for l in lines),
+            }
+            proc_items.append(item)
+
+        for line in other_lines:
+            item = {
+                'is_payment': False,
+                'line': line,
+                'date': line.date,
+            }
+            proc_items.append(item)
+
+        # Sort items by date
+        proc_items.sort(key=lambda x: x['date'])
+
+        # Process the sorted list and generate report lines
+        for item in proc_items:
+            if item['is_payment']:
+                balance += item['balance_field_value']
+                show_currency = item['currency'] != item['company_id'].currency_id
+                res.append(get_line_vals(
+                    date=item['date'],
+                    name=item['name'],
+                    detail_lines=[],
+                    date_maturity=item['date_maturity'],
+                    amount=item['amount'],
+                    amount_residual=item['amount_residual'],
+                    balance=balance,
+                    amount_currency=item['amount_currency'] if show_currency else False,
+                    amount_residual_currency=item['amount_residual_currency'] if show_currency else False,
+                    currency_name=item['currency'].name if show_currency else False,
+                ))
+            else: # It's a regular move line
+                record = item['line']
                 detail_lines = []
                 if show_invoice_detail:
                     for inv_line in record.move_id.invoice_line_ids:
@@ -171,7 +200,6 @@ class ResPartner(models.Model):
                                 inv_line.quantity,
                                 inv_line_product_uom_id_name)))
                 name = record.move_id.name
-                # similar to _format_aml_name
                 if record.ref and record.ref != '/':
                     name += ' - ' + record.ref
 
@@ -185,7 +213,6 @@ class ResPartner(models.Model):
                 amount_residual_currency = record.amount_residual_currency
                 show_currency = record.currency_id != record.company_id.currency_id
 
-                # TODO tal vez la suma podriamos probar hacerla en el xls como hacemos en libro iva v11/v12
                 res.append(
                     get_line_vals(
                         date=date,
